@@ -1,0 +1,7 @@
+{
+  "name": "editor-videos",
+  "owner": { "name": "Editor de vídeos" },
+  "plugins": [
+    { "name": "editor-videos", "source": "./", "description": "Edita reels y vídeos de venta con tu propia hoja de estilo." }
+  ]
+}
