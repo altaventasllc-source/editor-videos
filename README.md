@@ -24,7 +24,9 @@ La primera vez te preguntará por tus colores, los textos que te gustan o una we
 ## Editar
 > Edita este vídeo con mi estilo «Nombre».
 
-Pide los cambios con tus palabras: los que valgan para siempre se apuntan en tu estilo. Revisa cada vídeo antes de publicarlo, sobre todo el sonido.
+Cuando esté montado, Claude te abrirá el editor para que lo veas. Corrige ahí mismo o pide los cambios con tus palabras; se ven al momento. Cuando te guste, di «Expórtalo» y se crea el vídeo final una sola vez. La música de fondo se añade en ese último paso.
+
+Los cambios que valgan para siempre se apuntan en tu estilo. Revisa cada vídeo antes de publicarlo, sobre todo el sonido.
 
 ## Actualizar
 > Actualiza el plugin editor-videos.

@@ -2,7 +2,7 @@
 """Editor de vídeos: transcribe, corta silencios, monta gráficos con la hoja de estilo y exporta.
 Solo usa la biblioteca estándar de Python (3.9+). Necesita ffmpeg, whisper, node y HyperFrames.
 Ayuda: python3 ev.py --help"""
-import argparse, array, glob, html, json, math, os, re, shutil, subprocess, sys, tempfile, unicodedata
+import argparse, array, glob, hashlib, html, json, math, os, re, shutil, subprocess, sys, tempfile, unicodedata, webbrowser, zipfile
 
 for _s in (sys.stdout, sys.stderr):
     try: _s.reconfigure(encoding="utf-8")
@@ -484,8 +484,52 @@ def estilo_de(P, forzar):
     if os.path.exists(c): print("Recuerda las correcciones de", c)
     return e
 
+def huellas(P):
+    F = [os.path.join(P, "index.html")] + sorted(glob.glob(os.path.join(glob.escape(P), "compositions", "*.html")))
+    o = {}
+    for f in F:
+        if os.path.exists(f):
+            with open(f, "rb") as h: o[os.path.relpath(f, P).replace(os.sep, "/")] = hashlib.sha256(h.read()).hexdigest()
+    return o
+
+def tocados(P):
+    """Archivos cambiados a mano (en el editor o por Claude) desde el último montaje. None si no se sabe."""
+    r = os.path.join(P, "montaje.json")
+    if not os.path.exists(r): return None if os.path.exists(os.path.join(P, "index.html")) else []
+    v, n = leer(r), huellas(P); return sorted(k for k in set(v) | set(n) if v.get(k) != n.get(k))
+
+def copia_montaje(P):
+    d = os.path.join(P, "copias"); os.makedirs(d, exist_ok=True); i = 1
+    while os.path.exists(os.path.join(d, f"montaje-{i}.zip")): i += 1
+    c = os.path.join(d, f"montaje-{i}.zip")   # comprimida, para que el editor no la liste como escena
+    with zipfile.ZipFile(c, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in huellas(P): z.write(os.path.join(P, f), f)
+    return c
+
 def cmd_montar(a):
-    d = montar(a.proyecto, estilo_de(a.proyecto, a.sin_confirmar)); revisar_montaje(a.proyecto); print(f"Montado y revisado, {d} s.")
+    P = a.proyecto; e = estilo_de(P, a.sin_confirmar); c = tocados(P)
+    if c and not a.rehacer: morir("hay cambios hechos a mano desde el último montaje en: " + ", ".join(c) + ".\nMontar los borraría. Haz el cambio nuevo directamente en esos archivos, o usa --rehacer si la persona acepta perderlos (se guarda una copia).")
+    if c or c is None: print("Copia del montaje anterior en", copia_montaje(P))
+    d = montar(P, e); guardar(os.path.join(P, "montaje.json"), huellas(P)); revisar_montaje(P); print(f"Montado y revisado, {d} s.")
+
+def cmd_vista(a):
+    P = os.path.abspath(a.proyecto)
+    if a.cerrar:
+        r = hf(P, "preview", "--stop")
+        if r.returncode: morir("cerrar la vista previa: " + (r.stderr or r.stdout)[-600:])
+        print("Vista previa cerrada."); return
+    if not os.path.exists(os.path.join(P, "index.html")): morir("no hay montaje: usa antes montar")
+    r = hf(P, "preview", "--background", "--no-open", timeout=120)
+    s = hf(P, "preview", "--status", "--json", timeout=60)
+    try: u = json.loads(s.stdout[s.stdout.index("{"):])["result"].get("studioUrl")
+    except (ValueError, KeyError): u = None
+    if r.returncode or not u: morir("vista previa: " + (r.stderr or r.stdout or s.stdout)[-800:])
+    ab = not a.sin_abrir and webbrowser.open(u)
+    print("Editor abierto en el navegador." if ab else "Editor listo. Ábrelo en Chrome:", "" if ab else u)
+
+def cmd_cambios(a):
+    c = tocados(a.proyecto)
+    print("No se sabe: este proyecto se montó con una versión anterior." if c is None else "Cambiado a mano: " + ", ".join(c) if c else "Sin cambios a mano desde el último montaje.")
 def cmd_capturas(a):
     T = [float(t) for t in a.tiempos.split(",")] if a.tiempos else [round((x["inicio"] + x["fin"]) / 2 + .2, 2) for x in leer(os.path.join(a.proyecto, "plan.json")).get("escenas", [])]
     print("\n".join(capturas(a.proyecto, sorted(set(T)), os.path.join(a.proyecto, "capturas"))))
@@ -495,7 +539,7 @@ def cmd_exportar(a):
     if os.path.exists(sal) and not a.sobrescribir: morir("ya existe " + sal + " (usa otro nombre o --sobrescribir)")
     os.makedirs(os.path.dirname(sal), exist_ok=True); m = os.path.abspath(os.path.join(P, "master.mp4"))
     if not a.solo_audio:
-        r = hf(P, "render", "-q", "delivery", "-o", m, "--quiet")
+        revisar_montaje(P); r = hf(P, "render", "-q", "delivery", "-o", m, "--quiet")
         if r.returncode or not os.path.exists(m): morir("exportación: " + (r.stderr or r.stdout)[-1200:])
     elif not os.path.exists(m): morir("no hay exportación previa: quita --solo-audio")
     D = sonda(m)["dur"]; voz, cama = os.path.join(P, "voz.wav"), os.path.join(P, "cama.wav")
@@ -523,7 +567,9 @@ def main():
     c("estilo-confirmar", cmd_estilo_confirmar, "marca el estilo como confirmado por la persona").add_argument("nombre")
     p = c("transcribir", cmd_transcribir, "transcribe palabra por palabra"); p.add_argument("video"); p.add_argument("proyecto"); p.add_argument("--idioma", default="es"); p.add_argument("--modelo", default="large-v3-turbo")
     p = c("cortar", cmd_cortar, "quita silencios, respiraciones y los tramos indicados"); p.add_argument("video"); p.add_argument("proyecto"); p.add_argument("--quitar", type=rango, nargs="*", default=[]); p.add_argument("--hueco", type=float, default=.30); p.add_argument("--sin-cortes", action="store_true"); p.add_argument("--filtro", help="corrección de color de ffmpeg")
-    p = c("montar", cmd_montar, "crea los gráficos y subtítulos según plan.json"); p.add_argument("proyecto"); p.add_argument("--sin-confirmar", action="store_true", help=argparse.SUPPRESS)
+    p = c("montar", cmd_montar, "crea los gráficos y subtítulos según plan.json"); p.add_argument("proyecto"); p.add_argument("--rehacer", action="store_true", help="monta de nuevo aunque haya cambios a mano (guarda copia)"); p.add_argument("--sin-confirmar", action="store_true", help=argparse.SUPPRESS)
+    p = c("vista", cmd_vista, "abre el editor de HyperFrames para revisar y corregir antes de exportar"); p.add_argument("proyecto"); p.add_argument("--cerrar", action="store_true"); p.add_argument("--sin-abrir", action="store_true", help="solo da la dirección")
+    c("cambios", cmd_cambios, "dice si la persona ha cambiado algo a mano en el editor").add_argument("proyecto")
     p = c("capturas", cmd_capturas, "fotos de cada escena para revisarlas"); p.add_argument("proyecto"); p.add_argument("tiempos", nargs="?")
     p = c("exportar", cmd_exportar, "exporta el vídeo final"); p.add_argument("proyecto"); p.add_argument("salida"); p.add_argument("--musica"); p.add_argument("--solo-audio", action="store_true"); p.add_argument("--sobrescribir", action="store_true"); p.add_argument("--sin-confirmar", action="store_true", help=argparse.SUPPRESS)
     a = q.parse_args()
